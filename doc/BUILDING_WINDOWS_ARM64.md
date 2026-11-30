@@ -13,7 +13,7 @@ The same CMake project is used for x64, x86 and ARM64; the differences for ARM64
 
 ## Requirements
 
-- Visual Studio 2022 (or the Build Tools) with the *MSVC ARM64 build tools* component and a Windows SDK
+- Visual Studio 2022 or 2026 (or the Build Tools) with the *MSVC ARM64 build tools* component and a Windows SDK
 - CMake 3.22 or newer (the copy that ships with Visual Studio is fine)
 
 ## Build

@@ -74,7 +74,18 @@ jobs:
           Copy-Item build/SonoBus_artefacts/Release/Standalone/SonoBus.exe $root/
           Copy-Item -Recurse build/SonoBus_artefacts/Release/VST3/SonoBus.vst3 "$root/Plugins/VST3/"
           Copy-Item -Recurse build/SonoBusInst_artefacts/Release/VST3/SonoBusInstrument.vst3 "$root/Plugins/VST3/"
-          Copy-Item doc/README_WINDOWS.txt "$root/README.txt"
+          $note = @(
+            "SonoBus $version - native Windows ARM64 build (portable)",
+            '',
+            '- No installer: run SonoBus.exe directly.',
+            '- VST3 plugins: copy the folders in Plugins\VST3 to C:\Program Files\Common Files\VST3',
+            '- Built without ASIO support, use the Windows Audio (WASAPI) device type.',
+            '- Source and build notes: doc/BUILDING_WINDOWS_ARM64.md in the repository.',
+            '',
+            '------------------------------------------------------------------------',
+            ''
+          ) -join "`r`n"
+          Set-Content -Path "$root/README.txt" -Value ($note + (Get-Content doc/README_WINDOWS.txt -Raw)) -NoNewline
           Copy-Item LICENSE, LICENSE_EXCEPTION $root/
           Compress-Archive -Path $root -DestinationPath "dist/$name.zip"
           "PACKAGE_NAME=$name" >> $env:GITHUB_ENV
