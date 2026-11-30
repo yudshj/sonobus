@@ -817,6 +817,15 @@ function(_juce_create_windows_package source_target dest_target extension defaul
     set(is_x64 $<EQUAL:${CMAKE_SIZEOF_VOID_P},8>)
     set(arch_string $<IF:${is_x64},${x64folder},${x32folder}>)
 
+    # SonoBus: VST3 binaries for Windows on Arm live in Contents/arm64-win
+    # (the VST3 SDK hosting code looks there on native ARM64 hosts).
+    if((extension STREQUAL "vst3")
+       AND (("${CMAKE_VS_PLATFORM_NAME}" MATCHES "^[Aa][Rr][Mm]64$")
+            OR ("${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" MATCHES "^[Aa][Rr][Mm]64$")
+            OR ("${MSVC_CXX_ARCHITECTURE_ID}" MATCHES "^[Aa][Rr][Mm]64$")))
+        set(arch_string arm64-win)
+    endif()
+
     set_target_properties(${dest_target}
         PROPERTIES
         PDB_OUTPUT_DIRECTORY "${products_folder}"

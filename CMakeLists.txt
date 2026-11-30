@@ -40,6 +40,92 @@ project(SonoBus VERSION 1.7.2)
 
 set(BUILDVERSION 80)
 
+set(SONOBUS_VST3_AUTO_MANIFEST TRUE)
+
+if (WIN32)
+    # Figure out which Windows architecture we are building for (x64, x86 or arm64).
+    # CMAKE_SYSTEM_PROCESSOR describes the host when cross-compiling with the
+    # Visual Studio generator (-A ARM64), so look at the generator platform and
+    # the compiler's target architecture instead.
+    set(SONOBUS_WIN_ARCH "x64")
+    if ("${CMAKE_VS_PLATFORM_NAME}" STREQUAL "Win32")
+        set(SONOBUS_WIN_ARCH "x86")
+    elseif ("${CMAKE_VS_PLATFORM_NAME}" MATCHES "^[Aa][Rr][Mm]64$"
+            OR "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" MATCHES "^[Aa][Rr][Mm]64$"
+            OR "${MSVC_CXX_ARCHITECTURE_ID}" MATCHES "^[Aa][Rr][Mm]64$")
+        set(SONOBUS_WIN_ARCH "arm64")
+    endif()
+    message(STATUS "SonoBus Windows target architecture: ${SONOBUS_WIN_ARCH}")
+
+    # JUCE's VST3 manifest step runs the freshly built plugin, which can't work when
+    # cross-compiling for arm64 on an x64 machine, so skip it there.
+    if (SONOBUS_WIN_ARCH STREQUAL "arm64" AND NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^([Aa][Rr][Mm]64|aarch64)$")
+        set(SONOBUS_VST3_AUTO_MANIFEST FALSE)
+        message(STATUS "Cross-compiling for arm64, VST3 moduleinfo.json generation disabled")
+    endif()
+
+    # ASIO support needs the Steinberg ASIO SDK, which is not part of this repository.
+    # Build without ASIO (WASAPI only) when the SDK is not available.
+    set(ASIO_SDK_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../asiosdk" CACHE PATH "Location of the Steinberg ASIO SDK (optional)")
+    if (EXISTS "${ASIO_SDK_PATH}/common/iasiodrv.h")
+        set(SONOBUS_USE_ASIO 1)
+        message(STATUS "Building with ASIO support from ${ASIO_SDK_PATH}")
+    else()
+        set(SONOBUS_USE_ASIO 0)
+        message(STATUS "ASIO SDK not found at ${ASIO_SDK_PATH}, building without ASIO support")
+    endif()
+
+    # The prebuilt opus libraries in deps/windows only cover x64 and x86,
+    # so build libopus from source for arm64 (or when explicitly asked to).
+    option(SONOBUS_BUILD_OPUS "Build libopus from source instead of using the prebuilt libraries in deps/windows" OFF)
+    if (SONOBUS_WIN_ARCH STREQUAL "arm64" OR SONOBUS_BUILD_OPUS)
+        set(SONOBUS_OPUS_FROM_SOURCE ON)
+    else()
+        set(SONOBUS_OPUS_FROM_SOURCE OFF)
+    endif()
+else()
+    set(SONOBUS_USE_ASIO 0)
+    set(SONOBUS_OPUS_FROM_SOURCE OFF)
+endif()
+
+if (SONOBUS_OPUS_FROM_SOURCE)
+    include(FetchContent)
+
+    if (POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+
+    function(sono_fetch_opus)
+        # opus picks its SIMD code paths from CMAKE_SYSTEM_PROCESSOR and only matches
+        # lowercase "arm"/"aarch64". On Windows that variable is "ARM64" (or the host
+        # CPU when cross-compiling with -A ARM64), which would leave NEON disabled.
+        if (SONOBUS_WIN_ARCH STREQUAL "arm64")
+            set(CMAKE_SYSTEM_PROCESSOR aarch64)
+        endif()
+
+        set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+        # match the static MSVC runtime used for SonoBus itself (opus defaults to /MD)
+        set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
+        set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+        set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+        set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+        set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+
+        FetchContent_Declare(opus
+            URL https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz
+                https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+            URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+        )
+        FetchContent_MakeAvailable(opus)
+
+        # AOO includes <opus/opus_multistream.h>, so expose the headers that match
+        # the library we just built under an opus/ prefix.
+        file(COPY "${opus_SOURCE_DIR}/include/" DESTINATION "${CMAKE_BINARY_DIR}/opus-include/opus")
+    endfunction()
+
+    sono_fetch_opus()
+endif()
+
 
 # If you've installed JUCE somehow (via a package manager, or directly using the CMake install
 # target), you'll need to tell this project that it depends on the installed copy of JUCE. If you've
@@ -179,6 +265,7 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
         PLUGIN_MANUFACTURER_CODE Sono
         PLUGIN_CODE ${plugincode}
         FORMATS ${formats}
+        VST3_AUTO_MANIFEST ${SONOBUS_VST3_AUTO_MANIFEST}
         DESCRIPTION "SonoBus - Network Audio"
         PRODUCT_NAME "${product_name}")
 
@@ -209,11 +296,20 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
         list (APPEND LIB_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/deps/mac/lib)
         list (APPEND PlatSourceFiles  Source/CrossPlatformUtilsMac.mm)
     elseif (WIN32)
-        list (APPEND HEADER_INCLUDES deps/windows ../asiosdk/common)
+        if (SONOBUS_OPUS_FROM_SOURCE)
+            list (APPEND HEADER_INCLUDES ${CMAKE_BINARY_DIR}/opus-include)
+        else()
+            list (APPEND HEADER_INCLUDES deps/windows)
+        endif()
+        if (SONOBUS_USE_ASIO)
+            list (APPEND HEADER_INCLUDES ${ASIO_SDK_PATH}/common)
+        endif()
         list (APPEND PlatSourceFiles  Source/CrossPlatformUtilsWindows.cpp)
 
 	message (STATUS "Win generator platform is: ${CMAKE_VS_PLATFORM_NAME}" )
-        if ("${CMAKE_VS_PLATFORM_NAME}" STREQUAL "Win32")
+        if (SONOBUS_OPUS_FROM_SOURCE)
+            # linked through the opus target built from source (see sono_fetch_opus)
+        elseif ("${CMAKE_VS_PLATFORM_NAME}" STREQUAL "Win32")
             list (APPEND LIB_PATHS
                 $<$<CONFIG:Debug>:${CMAKE_CURRENT_SOURCE_DIR}/deps/windows/Debug32>
                 $<$<CONFIG:Release>:${CMAKE_CURRENT_SOURCE_DIR}/deps/windows/Release32>
@@ -412,6 +508,11 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
 
     # Require at least C++17 to build `my_target`
     target_compile_features("${target_name}" PRIVATE cxx_std_17)
+
+    if (MSVC)
+        # the sources are UTF-8, don't depend on the code page of the build machine
+        target_compile_options("${target_name}" PUBLIC /utf-8)
+    endif()
         
 
     # This cleans up the folder organization, especially on Xcode.
@@ -445,7 +546,7 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
         JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1
 	JUCE_USE_WINDOWS_MEDIA_FORMAT=1
         JUCE_LOAD_CURL_SYMBOLS_LAZILY=1
-        JUCE_ASIO=1
+        JUCE_ASIO=${SONOBUS_USE_ASIO}
         JUCE_WASAPI=1
         JUCE_DIRECTSOUND=0
         JUCE_JACK=1

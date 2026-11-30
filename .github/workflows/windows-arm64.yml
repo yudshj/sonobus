@@ -1,0 +1,98 @@
+name: Windows ARM64
+
+on:
+  push:
+    branches: [ main, windows-arm64 ]
+    tags: [ '*' ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write   # only used to attach the package to a release on tag pushes
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # native build on a Windows on Arm runner, this is the one that gets released
+          - name: arm64 (native)
+            runner: windows-11-arm
+            artifact: sonobus-win-arm64
+            native: true
+          # cross-compiled on an x64 runner, keeps the cross-compiling path working
+          - name: arm64 (cross-compiled on x64)
+            runner: windows-latest
+            artifact: sonobus-win-arm64-cross
+            native: false
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: cmake -A ARM64 -S . -B build
+
+      - name: Build
+        run: cmake --build build --config Release --parallel --target SonoBus_Standalone SonoBus_VST3 SonoBusInst_VST3
+
+      - name: Check that the binaries are ARM64
+        shell: pwsh
+        run: |
+          $files = @(
+            'build/SonoBus_artefacts/Release/Standalone/SonoBus.exe',
+            'build/SonoBus_artefacts/Release/VST3/SonoBus.vst3/Contents/arm64-win/SonoBus.vst3',
+            'build/SonoBusInst_artefacts/Release/VST3/SonoBusInstrument.vst3/Contents/arm64-win/SonoBusInstrument.vst3'
+          )
+          foreach ($f in $files) {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path $f))
+            $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
+            '{0}: machine 0x{1:X4}' -f $f, $machine
+            if ($machine -ne 0xAA64) { throw "$f is not an ARM64 binary" }
+          }
+
+      - name: Smoke test
+        if: matrix.native
+        shell: pwsh
+        run: |
+          $out = & build/SonoBus_artefacts/Release/Standalone/SonoBus.exe --version | Out-String
+          $out
+          if ($out -notmatch 'SonoBus version') { throw 'SonoBus.exe --version did not run' }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(SonoBus VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value
+          $name = "sonobus-$version-win-arm64"
+          $root = "dist/$name"
+          New-Item -ItemType Directory -Force "$root/Plugins/VST3" | Out-Null
+          Copy-Item build/SonoBus_artefacts/Release/Standalone/SonoBus.exe $root/
+          Copy-Item -Recurse build/SonoBus_artefacts/Release/VST3/SonoBus.vst3 "$root/Plugins/VST3/"
+          Copy-Item -Recurse build/SonoBusInst_artefacts/Release/VST3/SonoBusInstrument.vst3 "$root/Plugins/VST3/"
+          Copy-Item doc/README_WINDOWS.txt "$root/README.txt"
+          Copy-Item LICENSE, LICENSE_EXCEPTION $root/
+          Compress-Archive -Path $root -DestinationPath "dist/$name.zip"
+          "PACKAGE_NAME=$name" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ env.PACKAGE_NAME }}/
+
+      - name: Attach to release
+        if: matrix.native && startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          gh release view $tag --repo '${{ github.repository }}' 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo '${{ github.repository }}' --title "SonoBus $tag (Windows ARM64)" --notes 'Native Windows ARM64 build of SonoBus.'
+          }
+          gh release upload $tag "dist/$env:PACKAGE_NAME.zip" --repo '${{ github.repository }}' --clobber

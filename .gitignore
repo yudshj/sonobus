@@ -1,6 +1,7 @@
 
 build
 build32
+build-*
 buildXcode
 release/1.*
 mobile/Builds

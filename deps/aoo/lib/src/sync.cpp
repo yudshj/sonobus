@@ -15,6 +15,10 @@
 #if defined(__i386__) || defined(_M_IX86) || defined(__x86_64__) || defined(_M_X64)
   #define CPU_INTEL
   #include <immintrin.h>
+// ARM (MSVC has no GNU inline asm, use the intrinsic)
+#elif defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM))
+  #define CPU_ARM_MSVC
+  #include <intrin.h>
 // ARM
 #elif (defined(__ARM_ARCH_7__) || \
          defined(__ARM_ARCH_7A__) || \
@@ -33,6 +37,8 @@ namespace aoo {
 void pause_cpu(){
 #if defined(CPU_INTEL)
     _mm_pause();
+#elif defined(CPU_ARM_MSVC)
+    __yield();
 #elif defined(CPU_ARM)
     __asm__ __volatile__("yield");
 #else // fallback
